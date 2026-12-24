@@ -45,6 +45,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
 	}
+	if s.t != nil && s.t.refuseAction(f) {
+		return
+	}
 	if s.t != nil {
 		var r *upstreamRoute
 		if route, ok := s.t.routes.Load(id); ok {

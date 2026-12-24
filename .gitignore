@@ -80,3 +80,6 @@ benchmark-results/
 
 # ignore local docker compose override
 /docker-compose.override.yml
+
+# Action policy: the live file holds engagement details; the example is committed.
+/policy/action-policy.json

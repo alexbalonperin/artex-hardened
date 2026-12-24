@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/actionpolicy"
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	pgdb "github.com/Autumn-27/artex/db"
@@ -591,8 +592,32 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Platform endpoints exempt only for worker commands (e.g. configured ADB
 	// device endpoints), never for direct panel connections or task_scope.
 	m.interceptor.SetWorkerCommandExemptions(m.workerCommandGateEndpoints)
+	// The action policy runs in the recording proxy and needs every agent
+	// command in a sandbox worker, whose egress proxy is chained to it. Any
+	// other setup would leave paths it cannot see, so it refuses to start.
+	actionEnf, apErr := actionpolicy.FromEnv()
+	if apErr == nil && actionEnf.Mode() != actionpolicy.ModeOff {
+		switch {
+		case !agent.SandboxRequired():
+			apErr = fmt.Errorf("%s=%s needs ARTEX_SANDBOX=required", actionpolicy.EnvMode, actionEnf.Mode())
+		case proxyAddr == "":
+			apErr = fmt.Errorf("%s=%s needs the traffic recording proxy", actionpolicy.EnvMode, actionEnf.Mode())
+		}
+	}
+	if apErr != nil {
+		_ = pg.Close()
+		return nil, fmt.Errorf("action policy: %w", apErr)
+	}
+	actionpolicy.SetDefault(actionEnf)
+	if actionEnf != nil {
+		log.Printf("[action-policy] mode=%s file=%s", actionEnf.Mode(), os.Getenv(actionpolicy.EnvFile))
+	}
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
+		if err != nil && actionEnf.Mode() != actionpolicy.ModeOff {
+			_ = pg.Close()
+			return nil, fmt.Errorf("action policy needs the traffic recording proxy: %w", err)
+		}
 		if err != nil {
 			log.Printf("[traffic] disabled: %v", err)
 		} else {
@@ -623,6 +648,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			}
 		}
 		if tr != nil {
+			tr.SetActionPolicy(actionEnf)
 			m.traffic = tr
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
@@ -631,7 +657,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				// can carry the proxy credentials.
 				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
 			}
-			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
+			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok && actionEnf.Enforcing() {
+				// SOCKS5 carries raw TCP the action policy cannot read.
+				log.Printf("[traffic/socks5] not started: %s=enforce", actionpolicy.EnvMode)
+			} else if ok {
 				scfg.DialContext = m.interceptor.DialSOCKS5
 				scfg.ResolveUDP4 = m.interceptor.ResolveUDP4
 				if bound, serr := tr.StartSOCKS5(scfg); serr != nil {

@@ -29,7 +29,14 @@ type EgressProxy struct {
 	Capture *CaptureChain
 	// LogPrefix is put before the protocol of every audit entry; the direct
 	// leg of a chained proxy logs "capture-https-connect" and "capture-http".
-	LogPrefix  string
+	LogPrefix string
+	// Strict refuses every connection the recording proxy could not read as
+	// HTTP (see strict.go). RawAllow lists host:port pairs exempted from it.
+	Strict   bool
+	RawAllow map[string]struct{}
+	// AllowPeer, when set, admits only the client addresses it accepts. The
+	// capture direct leg uses it to serve the recording proxy and nobody else.
+	AllowPeer  func(netip.Addr) bool
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
@@ -161,6 +168,11 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.peerRefused(r.RemoteAddr) {
+		p.Policy.logDecision(r.Host, 0, "", p.proto("peer"), EgressDecisionStrict, 0)
+		http.Error(w, "egress denied: this listener serves the recording proxy only", http.StatusForbidden)
+		return
+	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
@@ -221,6 +233,10 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if pol.IsADBEndpoint(addr, port) {
 		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0)
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
+		return
+	}
+	if p.Strict {
+		p.connectStrict(w, r, pol, host, port, addr, callToken)
 		return
 	}
 	var up net.Conn
@@ -284,6 +300,11 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	var tr *http.Transport
 	var addr netip.Addr
 	viaCapture := p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http")
+	if p.Strict && !viaCapture {
+		p.Policy.logDecision(host, port, "", p.proto("http"), EgressDecisionStrict, 0)
+		http.Error(w, "egress denied: strict mode sends HTTP only through the recording proxy (use CONNECT for https)", http.StatusForbidden)
+		return
+	}
 	if viaCapture {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
@@ -416,6 +437,13 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		return
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
+	if p.Strict && !p.rawAllowed(host, port) {
+		// SOCKS5 is never chained to the recording proxy: in strict mode
+		// only the operator's raw TCP exceptions may use it.
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), EgressDecisionStrict, 0)
+		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
 
 	pol, err := p.Policy.current(ctx)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -75,6 +76,17 @@ func main() {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	strict := sandbox.StrictFromEnv(os.Getenv(sandbox.EnvActionPolicy))
+	rawAllow, err := sandbox.ParseRawAllow(os.Getenv(sandbox.EnvRawAllow))
+	if err != nil {
+		log.Fatalf("[egress-proxy] %v", err)
+	}
+	proxy.Strict, proxy.RawAllow = strict, rawAllow
+	if strict && strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)) == "" {
+		// The action policy runs in the recording proxy: without the chain no
+		// request would be checked, so refuse to start rather than run open.
+		log.Fatalf("[egress-proxy] %s=enforce needs %s (traffic capture)", sandbox.EnvActionPolicy, sandbox.EnvCaptureUpstream)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -93,6 +105,15 @@ func main() {
 		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token, TaskID: taskID}
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
+		if strict {
+			// The direct leg dials targets for the recording proxy. Reachable
+			// by a worker, it would skip the action policy altogether.
+			upHost, _, err := net.SplitHostPort(upstream)
+			if err != nil {
+				log.Fatalf("[egress-proxy] %s=%q: %v", sandbox.EnvCaptureUpstream, upstream, err)
+			}
+			direct.AllowPeer = sandbox.PeerCheck(upHost)
+		}
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
 			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
@@ -104,7 +125,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "")
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t strict=%t raw_allow=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", strict, len(rawAllow))
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

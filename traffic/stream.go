@@ -76,8 +76,14 @@ type streamRow struct {
 	ctype     string // content type handed to spill for the binary check
 }
 
-func (s *sink) WebSocketStart(f *mproxy.Flow) { s.startStream(f, "websocket") }
-func (s *sink) SSEStart(f *mproxy.Flow)       { s.startStream(f, "sse") }
+func (s *sink) WebSocketStart(f *mproxy.Flow) {
+	if s.t != nil && s.t.refuseWebSocket(f) {
+		return
+	}
+	s.startStream(f, "websocket")
+}
+
+func (s *sink) SSEStart(f *mproxy.Flow) { s.startStream(f, "sse") }
 
 func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	st := s.stream(f)

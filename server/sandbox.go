@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/actionpolicy"
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
@@ -338,6 +339,22 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
 		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
+	}
+	// Protected hosts of the action policy (your systems, and the providers a
+	// target runs on) are refused at the egress proxy too, so no connection
+	// to them is ever opened. An unusable policy grants nothing.
+	if enf := actionpolicy.Default(); enf.Mode() != actionpolicy.ModeOff {
+		if pol, err := enf.Policy(); err != nil {
+			errs = append(errs, err)
+		} else {
+			for _, e := range pol.ProtectedDenyRules() {
+				key := e.Kind + "\x00" + e.Pattern
+				if !seenDeny[key] {
+					seenDeny[key] = true
+					info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: e.Kind, Pattern: e.Pattern})
+				}
+			}
+		}
 	}
 	if len(errs) != 0 {
 		// The initial caller can use this value without consulting the error.

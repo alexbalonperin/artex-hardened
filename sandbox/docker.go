@@ -64,6 +64,11 @@ type DockerConfig struct {
 	CaptureNet string
 	// WorkerMemoryMiB limits each new Docker worker. Zero uses the 2 GiB default.
 	WorkerMemoryMiB int64
+	// ActionPolicy is passed to every task egress proxy as ARTEX_ACTION_POLICY:
+	// "enforce" turns on strict mode (strict.go). RawAllow is its
+	// ARTEX_RAW_ALLOW list of host:port pairs allowed as raw TCP.
+	ActionPolicy string
+	RawAllow     string
 	// ADBAllowEndpoints are exact ip:port ADB platform endpoints passed to
 	// each task egress proxy (SOCKS5 CONNECT only) and the first one to the
 	// worker and MCP containers as ARTEX_ADB_ENDPOINT for the task-scoped ADB
@@ -1756,6 +1761,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 			"ARTEX_NEVER_CIDRS=" + never,
 			EnvADBAllowEndpoints + "=" + FormatADBAllowEndpoints(b.cfg.ADBAllowEndpoints),
+			EnvActionPolicy + "=" + b.cfg.ActionPolicy,
+			EnvRawAllow + "=" + b.cfg.RawAllow,
 		}
 		if b.cfg.ADBSerial != "" {
 			proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)

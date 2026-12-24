@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/actionpolicy"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/oob"
@@ -286,6 +287,9 @@ type Traffic struct {
 	// request still reaches the target, unrecorded, instead of being killed.
 	// The value is the time the mark expires. After that, interception is tried again.
 	pass sync.Map // hostname(string) -> time.Time
+	// actionPolicy decides which HTTP actions a decrypted request may take
+	// (action_policy.go). While it enforces, nothing is passed through.
+	actionPolicy atomic.Pointer[actionpolicy.Enforcer]
 	// upstream is the global egress proxy every captured request is forwarded
 	// through (nil = dial targets directly). Both the intercepted and the
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
@@ -496,6 +500,10 @@ func Open(dir, addr string) (*Traffic, error) {
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
+		if t.actionEnforcing() {
+			// An opaque tunnel is one the action policy cannot read.
+			return true
+		}
 		route, err := t.route(req)
 		if err != nil || route.verifyTargetTLS {
 			// Fingerprints must remain visible to the recorder. An undecided route
@@ -999,6 +1007,10 @@ func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
+		return
+	}
+	if t.actionEnforcing() {
+		// Fail closed: the request failed, and the host stays intercepted.
 		return
 	}
 	host := f.Request.URL.Hostname()

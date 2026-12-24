@@ -146,6 +146,12 @@ services:
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      # Action policy (docs/ACTION_POLICY.md): reads are free, writes need a
+      # grant, protected hosts get no traffic. enforce | monitor | off.
+      # The server refuses to start in enforce or monitor mode without a valid
+      # policy file. Set the runner's ARTEX_ACTION_POLICY to the same value.
+      ARTEX_ACTION_POLICY: ${ARTEX_ACTION_POLICY:-enforce}
+      ARTEX_ACTION_POLICY_FILE: /etc/artex/action-policy.json
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -159,6 +165,8 @@ services:
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
+      # Read-only, and outside data/: no agent command can write the policy.
+      - ./policy/action-policy.json:/etc/artex/action-policy.json:ro
     logging: *default-logging
     restart: unless-stopped
 
@@ -199,6 +207,12 @@ services:
       # (symlink-followed) source and prove it stays inside the root. Example:
       # - /srv/kb:/srv/kb:ro
     environment:
+      # Strict mode for every task egress proxy: tunnels must be TLS or HTTP
+      # through the recording proxy, SOCKS5 refused. ARTEX_RAW_ALLOW lists
+      # host:port pairs (comma separated) allowed as raw TCP: scope-checked,
+      # NOT action-checked, so keep it to targets you accept being written to.
+      ARTEX_ACTION_POLICY: ${ARTEX_ACTION_POLICY:-enforce}
+      ARTEX_RAW_ALLOW: ${ARTEX_RAW_ALLOW:-}
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}

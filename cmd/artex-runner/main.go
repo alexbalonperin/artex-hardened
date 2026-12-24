@@ -194,6 +194,15 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
+		actionPolicy := strings.TrimSpace(os.Getenv(sandbox.EnvActionPolicy))
+		rawAllow := strings.TrimSpace(os.Getenv(sandbox.EnvRawAllow))
+		if _, err := sandbox.ParseRawAllow(rawAllow); err != nil {
+			return nil, err
+		}
+		if sandbox.StrictFromEnv(actionPolicy) && captureUpstream == "" {
+			return nil, fmt.Errorf("%s=enforce needs %s: the action policy runs in the recording proxy", sandbox.EnvActionPolicy, sandbox.EnvCaptureUpstream)
+		}
+		log.Printf("[runner] action_policy=%q raw_allow=%q", actionPolicy, rawAllow)
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:          landlockMode,
@@ -218,8 +227,15 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 			ADBAllowEndpoints: adbEndpoints,
 			ADBSerial:         adbSerial,
+			ActionPolicy:      actionPolicy,
+			RawAllow:          rawAllow,
 		}), nil
 	case sandbox.BackendKubernetes:
+		if sandbox.StrictFromEnv(os.Getenv(sandbox.EnvActionPolicy)) {
+			// The Kubernetes proxy is never chained to the recording proxy,
+			// where the action policy runs.
+			return nil, fmt.Errorf("%s=enforce is not supported on the Kubernetes backend", sandbox.EnvActionPolicy)
+		}
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
 			return nil, err
