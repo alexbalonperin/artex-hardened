@@ -67,7 +67,7 @@ images:
 existingSecret: ""
 
 # Skills are copied from the image into a writable emptyDir at each panel
-# start. As with docker-compose.ghcr.yml, which uses the image's built-in
+# start. As with the upstream GHCR image, which uses its built-in
 # skills, skills added or changed in the UI do not survive a new pod.
 panel:
   # Extra plain environment (ARTEX_LLM_PROVIDER, ARTEX_LLM_MODEL, ...). The

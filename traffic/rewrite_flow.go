@@ -459,6 +459,11 @@ func (s *sink) Request(f *mproxy.Flow) {
 	if s.t == nil || f.Request == nil || f.Request.URL == nil {
 		return
 	}
+	// A GraphQL request the header phase deferred is classified here, where
+	// its document is available; a refusal stops it before it is forwarded.
+	if s.t.refuseGraphQLBody(f) {
+		return
+	}
 	// Strip the internal replay bypass header unconditionally before forwarding
 	// or running rules; honour it only when its value matches a registered nonce.
 	if nonce, present := takeReplayNonce(f.Request.Header); present && consumeReplayNonce(nonce) {

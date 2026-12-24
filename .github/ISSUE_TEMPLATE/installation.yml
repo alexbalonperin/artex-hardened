@@ -36,7 +36,6 @@ body:
       options:
         - ./install.sh
         - docker compose up -d --build
-        - docker-compose.ghcr.yml
         - Prebuilt release binary
         - Built from source
         - Other, explained below

@@ -25,6 +25,108 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 
 ---
 
+## This fork: the action policy
+
+This is a hardened fork of [BaaRai/ARTEX](https://github.com/baarai/artex), for testing
+systems we own and are authorised to test.
+
+Upstream's egress allowlist decides **which hosts** an agent may reach. This fork adds an
+action policy that decides **what it may do there**, enforced in the recording proxy on
+every decrypted request. Agents explore freely; anything that changes state needs a grant.
+
+| Tier | Example | Reads | Writes |
+|---|---|---|---|
+| `protected` | our own systems; `supabase.com`, `trigger.dev`; LLM APIs; paste and webhook sites | refused | refused |
+| `read_only` | the target's own tenant, e.g. `<ref>.supabase.co` | allowed | refused, grants ignored |
+| in egress scope | the target's own app and API | allowed | only under a grant |
+
+Protected hosts are also pushed down as egress deny rules, so no connection to them is ever
+opened. Third-party services a target runs on belong in `protected` (their control planes)
+and `read_only` (the target's own tenant): the agent can look at the target's data without
+being able to touch the provider or another customer.
+
+Full reference: **[docs/ACTION_POLICY.md](docs/ACTION_POLICY.md)**.
+
+### Setup
+
+```bash
+cp policy/action-policy.example.json policy/action-policy.json
+$EDITOR policy/action-policy.json     # replace every REPLACE entry
+cp .env.example .env                  # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN
+```
+
+In the policy file, fill in:
+
+- `protected`: our own domains and private ranges, plus the control planes of providers the
+  target depends on. The example already lists Supabase, Trigger.dev, the LLM APIs and the
+  common exfiltration sinks.
+- `read_only`: the target's own tenant on each provider, as an **exact host**. Never put a
+  provider suffix such as `supabase.co` in egress scope or here: that is every other
+  customer's project.
+- `graphql`: the target's GraphQL endpoints (see below).
+- `grants`: leave empty to start. Add them once monitor mode shows what the run actually needs.
+
+**Start in monitor mode.** It logs every refusal it would make and blocks nothing, so grants
+can be tuned against a real run instead of guessed:
+
+```bash
+ARTEX_ACTION_POLICY=monitor docker compose up -d
+docker compose logs -f artex | grep action-policy
+```
+
+Each refusal logs the host, path, method and reason. Turn those into grants, then switch to
+enforcing (the compose default):
+
+```bash
+docker compose up -d          # ARTEX_ACTION_POLICY defaults to enforce
+docker compose logs artex | grep 'action-policy. mode='
+```
+
+The panel refuses to start in either mode without a valid policy file, with
+`ARTEX_SANDBOX=required`, and with the recording proxy on. If the file becomes invalid while
+running, every request is refused until it is fixed.
+
+### GraphQL
+
+GraphQL sends reads and writes through the same POST, so the HTTP method says nothing. List
+the endpoint under `graphql` and the **operation type** decides instead: queries and
+subscriptions are reads and need no grant, a document containing a mutation needs one.
+`websocket: true` also allows graphql-ws subscriptions, classifying each operation message
+on its own.
+
+The classifier walks the document rather than matching text, so `mutation` in a comment,
+string, field name or fragment name is not a mutation. Anything it cannot read is treated as
+a write: persisted queries, multipart uploads, chunked bodies, and batches containing one.
+
+### Protocols other than HTTP
+
+The policy reads HTTP. It cannot read inside SSH, a database protocol or an arbitrary TCP
+stream, so there is no read/write split to enforce for those:
+
+| Protocol | Approval |
+|---|---|
+| HTTP, HTTPS | per request, by method or GraphQL operation |
+| GraphQL over HTTP or graphql-ws | per operation, reads free |
+| Plain WebSocket (not GraphQL) | one `WEBSOCKET` grant per connection, covering everything on it |
+| SSH, databases, raw TCP | one `ARTEX_RAW_ALLOW` entry per `host:port`, then unrestricted there |
+| Anything else | refused |
+
+Probing and service discovery over raw TCP therefore need no per-request approval: put the
+engagement's `host:port` pairs in `ARTEX_RAW_ALLOW` once. The trade-off is that those ports
+are then scope-checked only, so keep the list to hosts we accept being written to.
+
+### Removed from this fork
+
+`docker-compose.ghcr.yml` is gone. It pulled prebuilt `ghcr.io/baarai/artex` images, which do
+not contain the action policy, so a stack built from it would run without the containment this
+fork exists for. **Build from this checkout** (`docker compose up -d`).
+
+Everything below this section is upstream documentation. Where it tells you to use
+`docker-compose.ghcr.yml` or to pull a `ghcr.io/baarai/artex` image, that path does not apply
+here.
+
+---
+
 ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
 results are written back into **two linked graphs**: one for what you know about the target, one
@@ -464,7 +566,7 @@ docker run -d --name artex \
 # → http://localhost:8787  (docker logs artex | grep "Setup token")
 ```
 
-In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
+In `docker-compose.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
 its own variable. The server percent-encodes it into the connection URL, so a password may contain
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
@@ -474,33 +576,21 @@ The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ff
 (`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), bundled ffuf wordlists
 (`$WORDLISTS_DIR=/opt/wordlists`: `common.txt`, `api.txt`, `subdomains.txt`,
 `params.txt` — see `wordlists/README.md`; bigger upstream sets via
-`wordlists/fetch-seclists.sh`) and built-in `/app/skills`. The GHCR Compose file below
-persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
-built-in skills are used.
+`wordlists/fetch-seclists.sh`) and built-in `/app/skills`.
 
 #### Compose stack from the prebuilt image
 
-`docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
-`.env.example` for the initial installation:
+Removed in this fork. The upstream `docker-compose.ghcr.yml` pulled prebuilt
+`ghcr.io/baarai/artex` images, which do not contain the action policy, so a stack
+built from it would run without the containment this fork exists for. Build from
+this repository with `docker compose up -d` instead.
 
-```bash
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
-cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32)
-docker compose -f docker-compose.ghcr.yml --profile build-only pull
-# --profile build-only also pulls artex-worker and artex-egress-proxy. The runner
-# starts them per task; without them the stack looks healthy but the first task fails.
-docker compose -f docker-compose.ghcr.yml up -d
-# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
-```
+The `docker run` example above has the same gap: it uses the upstream image. Build
+it from this checkout if you use that path.
 
-Before an image upgrade, merge changes from the target release's
-`docker-compose.ghcr.yml` into your local copy. Preserve your `.env` and local
-overrides. For Landlock, the `artex-runner` environment needs
-`ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. Pulling images alone leaves
-older Compose files unchanged. The runner's startup log shows the configured
-mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
+For Landlock, the `artex-runner` environment needs
+`ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. The runner's startup log shows the
+configured mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
 `landlock_warning` when the worker reports degraded enforcement. Set
 `ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
 

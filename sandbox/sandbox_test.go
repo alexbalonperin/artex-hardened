@@ -467,16 +467,9 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
 }
 
-func TestGHCRComposeLandlockSettings(t *testing.T) {
-	cfg := renderComposeFiles(t, []string{"../docker-compose.ghcr.yml"}, "ARTEX_LANDLOCK=required")
-	if got := cfg.Services["artex-runner"].Environment["ARTEX_LANDLOCK"]; got != "required" {
-		t.Fatalf("GHCR runner mode = %q, want required", got)
-	}
-}
-
 // The compatibility overlay can mask a missing key in the base file.
 func TestComposeLandlockSettings(t *testing.T) {
-	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml", "docker-compose.sandbox.yml"} {
+	for _, file := range []string{"docker-compose.yml", "docker-compose.sandbox.yml"} {
 		raw, err := os.ReadFile("../" + file)
 		if err != nil {
 			t.Fatal(err)
@@ -501,7 +494,7 @@ func TestComposeCostBudgetEnvForwarding(t *testing.T) {
 		"ARTEX_INTENT_BUDGET_COST",
 		"ARTEX_INTENT_BUDGET_USD",
 	}
-	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
+	for _, file := range []string{"docker-compose.yml"} {
 		raw, err := os.ReadFile("../" + file)
 		if err != nil {
 			t.Fatal(err)

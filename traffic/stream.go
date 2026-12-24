@@ -86,6 +86,11 @@ func (s *sink) WebSocketStart(f *mproxy.Flow) {
 func (s *sink) SSEStart(f *mproxy.Flow) { s.startStream(f, "sse") }
 
 func (s *sink) WebSocketMessage(f *mproxy.Flow) {
+	if s.t != nil {
+		// Runs before the message is relayed: a graphql-ws mutation with no
+		// grant closes the connection instead of reaching the target.
+		s.t.refuseGraphQLMessage(f)
+	}
 	st := s.stream(f)
 	if st == nil || f.WebSocket == nil {
 		return

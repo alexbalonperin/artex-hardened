@@ -271,3 +271,169 @@ func TestActionPolicyChecksTunnelTargetNotJustHost(t *testing.T) {
 		t.Fatal("the write reached the read-only tunnel target")
 	}
 }
+
+const graphQLPolicy = `{
+  "version": 1,
+  "graphql": [{"host": "localhost", "path_prefix": "/graphql", "websocket": true}],
+  "grants": [{"id": "g-mut", "task_id": "*", "host": "localhost", "methods": ["POST"],
+    "path_prefix": "/graphql/admin", "expires_at": "2099-01-01T00:00:00Z",
+    "approved_by": ["alex", "second"], "reason": "approved mutations"}]
+}`
+
+// A GraphQL read goes through on a POST with no grant; a mutation on the same
+// endpoint does not, and never reaches the target.
+func TestActionPolicyGraphQLOverHTTP(t *testing.T) {
+	var log upstreamLog
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.add(r.Header.Get("X-Case"))
+		_, _ = io.WriteString(w, "ok")
+	})
+	plain := httptest.NewServer(handler)
+	defer plain.Close()
+	secure := httptest.NewTLSServer(handler)
+	defer secure.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	tr.SetActionPolicy(policyFor(t, actionpolicy.ModeEnforce, graphQLPolicy))
+	c := proxyClient(t, tr, proxyURL)
+
+	post := func(base, path, ctype, body, id string) int {
+		t.Helper()
+		req, err := http.NewRequest("POST", base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", ctype)
+		req.Header.Set("X-Case", id)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.ReadAll(resp.Body)
+		return resp.StatusCode
+	}
+
+	n := 0
+	for _, base := range []string{localhostURL(plain.URL), localhostURL(secure.URL)} {
+		cases := []struct {
+			name, path, ctype, body string
+			want                    int
+		}{
+			{"query", "/graphql", "application/json", `{"query":"query Q { me { id } }"}`, 200},
+			{"shorthand", "/graphql", "application/json", `{"query":"{ me { id } }"}`, 200},
+			{"batch of reads", "/graphql", "application/json", `[{"query":"{a}"},{"query":"{b}"}]`, 200},
+			{"raw document", "/graphql", "application/graphql", `query Q { me { id } }`, 200},
+			{"mutation", "/graphql", "application/json", `{"query":"mutation M { del(id:1) }"}`, 403},
+			{"batch with a mutation", "/graphql", "application/json", `[{"query":"{a}"},{"query":"mutation{b}"}]`, 403},
+			{"persisted query", "/graphql", "application/json", `{"extensions":{"persistedQuery":{"sha256Hash":"ab"}}}`, 403},
+			{"multipart upload", "/graphql", "multipart/form-data; boundary=x", "--x--", 403},
+			{"mutation under a grant", "/graphql/admin", "application/json", `{"query":"mutation M { del(id:1) }"}`, 200},
+			{"non-graphql path still needs a grant", "/api/users", "application/json", `{}`, 403},
+		}
+		for _, tc := range cases {
+			n++
+			id := "gql-" + strconv.Itoa(n)
+			if got := post(base, tc.path, tc.ctype, tc.body, id); got != tc.want {
+				t.Errorf("%s (%s): status %d, want %d", tc.name, base, got, tc.want)
+			}
+			if tc.want == 403 && log.has(id) {
+				t.Errorf("%s (%s): refused but reached the target", tc.name, base)
+			}
+			if tc.want == 200 && !log.has(id) {
+				t.Errorf("%s (%s): allowed but never reached the target", tc.name, base)
+			}
+		}
+	}
+}
+
+// A chunked GraphQL body cannot be vouched for at the header phase, so it is
+// refused rather than deferred.
+func TestActionPolicyGraphQLChunkedBodyFailsClosed(t *testing.T) {
+	var log upstreamLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.add("reached")
+	}))
+	defer srv.Close()
+	tr, _, proxyURL := startProxy(t)
+	tr.SetActionPolicy(policyFor(t, actionpolicy.ModeEnforce, graphQLPolicy))
+	c := proxyClient(t, tr, proxyURL)
+
+	// A nil-length body makes Go use chunked transfer encoding.
+	req, err := http.NewRequest("POST", localhostURL(srv.URL)+"/graphql", io.NopCloser(strings.NewReader(`{"query":"{a}"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("chunked graphql body: %d, want 403", resp.StatusCode)
+	}
+	if log.has("reached") {
+		t.Error("chunked graphql body reached the target")
+	}
+}
+
+// On a graphql-ws endpoint the upgrade needs no grant, subscribe messages
+// carrying reads flow, and a mutation message closes the connection before
+// the target sees it.
+func TestActionPolicyGraphQLWebSocket(t *testing.T) {
+	var log upstreamLog
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		log.add("upgraded")
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			log.add("MSG " + string(msg))
+		}
+	}))
+	defer srv.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	tr.SetActionPolicy(policyFor(t, actionpolicy.ModeEnforce, graphQLPolicy))
+	pem, err := os.ReadFile(tr.CACertPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(pem)
+	pu, _ := url.Parse(proxyURL)
+	d := websocket.Dialer{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: pool}, HandshakeTimeout: 5 * time.Second}
+
+	wss := "wss" + strings.TrimPrefix(localhostURL(srv.URL), "https") + "/graphql"
+	conn, resp, err := d.Dial(wss, nil)
+	if err != nil {
+		t.Fatalf("graphql-ws upgrade refused: %v %v", err, resp)
+	}
+	defer conn.Close()
+
+	readMsg := `{"id":"1","type":"subscribe","payload":{"query":"subscription S { e }"}}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(readMsg)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the subscribe to reach the target", func() bool { return log.has("MSG " + readMsg) })
+
+	mutMsg := `{"id":"2","type":"subscribe","payload":{"query":"mutation M { del(id:1) }"}}`
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(mutMsg))
+	time.Sleep(400 * time.Millisecond)
+	if log.has("MSG " + mutMsg) {
+		t.Fatal("a graphql-ws mutation reached the target")
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Error("the socket stayed open after a refused mutation")
+	}
+}

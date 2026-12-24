@@ -87,7 +87,7 @@ func TestWorkerMemoryLimitFollowsTheConfiguredValue(t *testing.T) {
 // Check each file separately. A merged Compose project can hide a missing
 // variable in the overlay by inheriting it from the base file.
 func TestComposeWorkerMemory(t *testing.T) {
-	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml", "docker-compose.sandbox.yml"} {
+	for _, file := range []string{"docker-compose.yml", "docker-compose.sandbox.yml"} {
 		t.Run(file, func(t *testing.T) {
 			raw, err := os.ReadFile("../" + file)
 			if err != nil {

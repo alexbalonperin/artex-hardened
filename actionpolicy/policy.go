@@ -81,7 +81,10 @@ type Policy struct {
 	// read needs a grant, for applications that change state on GET
 	// (for example "/delete", "/logout", "/reset").
 	ReadDenyPaths []string `json:"read_deny_paths"`
-	Grants        []Grant  `json:"grants"`
+	// GraphQL marks endpoints whose POST bodies are classified by operation
+	// type instead of by HTTP method (graphql.go).
+	GraphQL []GraphQLEndpoint `json:"graphql"`
+	Grants  []Grant           `json:"grants"`
 }
 
 // Request is one HTTP action to decide.
@@ -138,6 +141,11 @@ func Parse(raw []byte) (*Policy, error) {
 	for i := range p.ReadOnly {
 		if err := p.ReadOnly[i].compile(); err != nil {
 			errs = append(errs, fmt.Errorf("read_only[%d]: %w", i, err))
+		}
+	}
+	for i := range p.GraphQL {
+		if err := p.GraphQL[i].compile(); err != nil {
+			errs = append(errs, fmt.Errorf("graphql[%d]: %w", i, err))
 		}
 	}
 	for i, s := range p.ReadDenyPaths {
@@ -296,9 +304,9 @@ func (g *Grant) compile() error {
 		g.methods[m] = struct{}{}
 	}
 	if !strings.HasPrefix(g.PathPrefix, "/") {
-		return errors.New(`path_prefix must start with "/"`)
+		return errPathPrefix
 	}
-	g.prefix = path.Clean(g.PathPrefix)
+	g.prefix = cleanPath(g.PathPrefix)
 	if g.ExpiresAt.IsZero() {
 		return errors.New("expires_at required")
 	}
@@ -333,6 +341,20 @@ func (g *Grant) covers(taskID, host, p string, methods []string, now time.Time) 
 		}
 	}
 	return pathUnder(p, g.prefix)
+}
+
+// errPathPrefix is shared by grants and GraphQL endpoints.
+var errPathPrefix = errors.New(`path_prefix must start with "/"`)
+
+func cleanPath(p string) string { return path.Clean(p) }
+
+// parseAddr is netip.ParseAddr for a host that may not be an IP at all.
+func parseAddr(h string) netip.Addr {
+	a, err := netip.ParseAddr(h)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return a.Unmap()
 }
 
 func pathUnder(p, prefix string) bool {

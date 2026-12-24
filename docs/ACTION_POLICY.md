@@ -15,6 +15,23 @@ The egress allowlist decides which hosts an agent may reach. The action policy d
 - Protected entries are also egress deny rules: no connection to them is opened.
 - `read_deny_paths`: reads on paths containing these substrings need a grant (for apps that change state on `GET`).
 
+## GraphQL
+
+GraphQL sends reads and writes through the same POST, so the method says nothing. On an endpoint listed under `graphql`, the operation type decides instead:
+
+- A document of queries and subscriptions is a **read**. No grant.
+- A document containing a mutation is a **write**. Needs a grant.
+- `websocket: true` also allows graphql-ws upgrades with no grant. Each operation message is then classified on its own, and a mutation without a grant closes the connection.
+
+The classifier walks the document rather than matching text, so `mutation` inside a comment, a string, a block string, a field name or a fragment name is not a mutation. Anything it cannot read is a write:
+
+- a persisted query (the document is a hash the proxy cannot resolve)
+- multipart uploads, form encoding, any body that is not JSON or `application/graphql`
+- a chunked body, or one over 512 KiB
+- a batch where any entry is a mutation or unreadable
+
+A grant on a GraphQL endpoint covers every mutation under its `path_prefix`. To narrow it, put admin mutations behind their own path and grant only that.
+
 ## Method classes
 
 - Read: `GET`, `HEAD`, `OPTIONS`.
@@ -59,9 +76,24 @@ The egress allowlist decides which hosts an agent may reach. The action policy d
 - `monitor`: log `[action-policy] refused` lines, refuse nothing. Use to tune grants before enforcing.
 - `off`: no checks.
 
+## Protocols other than HTTP
+
+The policy reads HTTP. It cannot read inside SSH, a database protocol or an arbitrary TCP stream, so for those there is no read/write split to enforce:
+
+| Protocol | Approval |
+|---|---|
+| HTTP, HTTPS | per request, by method or GraphQL operation |
+| GraphQL over HTTP or graphql-ws | per operation, reads free |
+| Plain WebSocket (not GraphQL) | one `WEBSOCKET` grant per connection, covering everything on it |
+| SSH, databases, raw TCP | one `ARTEX_RAW_ALLOW` entry per `host:port`, then unrestricted on that port |
+| Anything else | refused |
+
+Probing and service discovery over raw TCP therefore need no per-request approval: add the engagement's `host:port` pairs to `ARTEX_RAW_ALLOW` once. The trade-off is that those ports are then scope-checked only. Keep the list to hosts you accept being written to, and prefer HTTP where the target offers both.
+
 ## Limits
 
 - Raw-allowed `host:port` pairs are not action-checked.
-- `POST` used for reads (search, GraphQL queries) needs a grant.
+- A non-GraphQL `POST` used for reads (a search endpoint) needs a grant.
+- Binary or unparseable frames on a graphql-ws endpoint are treated as writes.
 - The policy file is read by the panel only. Keep it out of `data/` and mounted read-only.
 - `docker-compose.ghcr.yml` pulls upstream images, which do not contain this feature. Build from this repository.

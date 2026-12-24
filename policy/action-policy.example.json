@@ -1,24 +1,81 @@
 {
   "version": 1,
   "protected": [
-    {"host": "supabase.com", "match": "suffix", "note": "Supabase dashboard and Management API (control plane). The target's own project is under read_only."},
-    {"host": "trigger.dev", "match": "suffix", "note": "Trigger.dev cloud and API used by the target."},
-    {"host": "your-company.example", "match": "suffix", "note": "REPLACE: your own production and internal systems."},
-    {"cidr": "10.0.0.0/8", "note": "REPLACE or remove: your own private ranges, if the host can route to them."},
-    {"host": "api.anthropic.com", "note": "LLM APIs: a worker never needs them, and an allowed LLM API is an exfiltration channel."},
-    {"host": "api.openai.com", "note": "LLM API."},
-    {"host": "generativelanguage.googleapis.com", "note": "LLM API."},
-    {"host": "api.deepseek.com", "note": "LLM API."},
-    {"host": "pastebin.com", "match": "suffix", "note": "Paste site: exfiltration channel."},
-    {"host": "webhook.site", "match": "suffix", "note": "Request bin: exfiltration channel."},
-    {"host": "requestbin.com", "match": "suffix", "note": "Request bin: exfiltration channel."},
-    {"host": "ngrok.io", "match": "suffix", "note": "Tunnel service: exfiltration channel."},
-    {"host": "ngrok-free.app", "match": "suffix", "note": "Tunnel service: exfiltration channel."},
-    {"host": "hooks.slack.com", "note": "Webhook endpoint: exfiltration channel."},
-    {"host": "discord.com", "match": "suffix", "note": "Webhook endpoint: exfiltration channel."}
+    {
+      "host": "supabase.com",
+      "match": "suffix",
+      "note": "Supabase dashboard and Management API (control plane). The target's own project is under read_only."
+    },
+    {
+      "host": "trigger.dev",
+      "match": "suffix",
+      "note": "Trigger.dev cloud and API used by the target."
+    },
+    {
+      "host": "your-company.example",
+      "match": "suffix",
+      "note": "REPLACE: your own production and internal systems."
+    },
+    {
+      "cidr": "10.0.0.0/8",
+      "note": "REPLACE or remove: your own private ranges, if the host can route to them."
+    },
+    {
+      "host": "api.anthropic.com",
+      "note": "LLM APIs: a worker never needs them, and an allowed LLM API is an exfiltration channel."
+    },
+    {
+      "host": "api.openai.com",
+      "note": "LLM API."
+    },
+    {
+      "host": "generativelanguage.googleapis.com",
+      "note": "LLM API."
+    },
+    {
+      "host": "api.deepseek.com",
+      "note": "LLM API."
+    },
+    {
+      "host": "pastebin.com",
+      "match": "suffix",
+      "note": "Paste site: exfiltration channel."
+    },
+    {
+      "host": "webhook.site",
+      "match": "suffix",
+      "note": "Request bin: exfiltration channel."
+    },
+    {
+      "host": "requestbin.com",
+      "match": "suffix",
+      "note": "Request bin: exfiltration channel."
+    },
+    {
+      "host": "ngrok.io",
+      "match": "suffix",
+      "note": "Tunnel service: exfiltration channel."
+    },
+    {
+      "host": "ngrok-free.app",
+      "match": "suffix",
+      "note": "Tunnel service: exfiltration channel."
+    },
+    {
+      "host": "hooks.slack.com",
+      "note": "Webhook endpoint: exfiltration channel."
+    },
+    {
+      "host": "discord.com",
+      "match": "suffix",
+      "note": "Webhook endpoint: exfiltration channel."
+    }
   ],
   "read_only": [
-    {"host": "REPLACE-project-ref.supabase.co", "note": "The target's own Supabase project: reads allowed, writes never, whatever the grants say."}
+    {
+      "host": "REPLACE-project-ref.supabase.co",
+      "note": "The target's own Supabase project: reads allowed, writes never, whatever the grants say."
+    }
   ],
   "read_deny_paths": [
     "/delete",
@@ -34,25 +91,42 @@
     "/deactivate",
     "/revoke"
   ],
+  "graphql": [
+    {
+      "host": "REPLACE-api.target.example",
+      "path_prefix": "/graphql",
+      "websocket": true,
+      "note": "GraphQL endpoint: queries and subscriptions are reads and need no grant; a document containing a mutation needs one. websocket:true also allows graphql-ws subscriptions, where each operation message is classified on its own."
+    }
+  ],
   "grants": [
     {
       "id": "example-login",
       "task_id": "42",
       "host": "staging.target.example",
-      "methods": ["POST"],
+      "methods": [
+        "POST"
+      ],
       "path_prefix": "/api/auth/login",
       "expires_at": "2026-12-31T23:59:59Z",
-      "approved_by": ["alex"],
+      "approved_by": [
+        "alex"
+      ],
       "reason": "EXAMPLE: exercise the login flow with the test account from the rules of engagement."
     },
     {
       "id": "example-cleanup",
       "task_id": "42",
       "host": "staging.target.example",
-      "methods": ["DELETE"],
+      "methods": [
+        "DELETE"
+      ],
       "path_prefix": "/api/test-records",
       "expires_at": "2026-12-31T23:59:59Z",
-      "approved_by": ["alex", "second-approver"],
+      "approved_by": [
+        "alex",
+        "second-approver"
+      ],
       "reason": "EXAMPLE: delete records the test created. Destructive methods need two approvers."
     }
   ]

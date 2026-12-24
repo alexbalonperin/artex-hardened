@@ -11,7 +11,7 @@
 # released one instead, set ARTEX_JEPA_IMAGE in .env to
 # ghcr.io/baarai/artex-jepa:<tag>, with the tag of the panel image, and start
 # without --build (with it, Compose builds Dockerfile.jepa under that name):
-#   docker compose -f docker-compose.ghcr.yml -f docker-compose.jepa.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml up -d
 #
 # The model starts untrained: it answers with neutral values and the panel acts
 # on nothing until transitions have been recorded and a model trained on them:
