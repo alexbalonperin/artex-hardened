@@ -69,6 +69,9 @@ type DockerConfig struct {
 	// ARTEX_RAW_ALLOW list of host:port pairs allowed as raw TCP.
 	ActionPolicy string
 	RawAllow     string
+	// SocksProbeRate is passed to each task egress proxy as
+	// ARTEX_SOCKS_PROBE_RATE (connects/sec for connect-only SOCKS).
+	SocksProbeRate string
 	// ADBAllowEndpoints are exact ip:port ADB platform endpoints passed to
 	// each task egress proxy (SOCKS5 CONNECT only) and the first one to the
 	// worker and MCP containers as ARTEX_ADB_ENDPOINT for the task-scoped ADB
@@ -1763,6 +1766,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			EnvADBAllowEndpoints + "=" + FormatADBAllowEndpoints(b.cfg.ADBAllowEndpoints),
 			EnvActionPolicy + "=" + b.cfg.ActionPolicy,
 			EnvRawAllow + "=" + b.cfg.RawAllow,
+			EnvSocksProbeRate + "=" + b.cfg.SocksProbeRate,
 		}
 		if b.cfg.ADBSerial != "" {
 			proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)

@@ -213,6 +213,8 @@ services:
       # NOT action-checked, so keep it to targets you accept being written to.
       ARTEX_ACTION_POLICY: ${ARTEX_ACTION_POLICY:-enforce}
       ARTEX_RAW_ALLOW: ${ARTEX_RAW_ALLOW:-}
+      # Connect-only SOCKS dials/sec in strict mode (port probing). Default 20.
+      ARTEX_SOCKS_PROBE_RATE: ${ARTEX_SOCKS_PROBE_RATE:-}
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}

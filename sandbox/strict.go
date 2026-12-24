@@ -25,7 +25,9 @@ import (
 //   - a CONNECT tunnel must open with a TLS handshake or an HTTP request line;
 //     anything else (SSH, SMB, a database protocol, a server-speaks-first
 //     protocol) is closed before the target is dialled,
-//   - SOCKS5 is refused, because it is never chained to the recording proxy,
+//   - SOCKS5 is connect-only: the dial reports the port open or closed and
+//     nothing is relayed, so a firewall gap is proven without the agent
+//     sending the target a byte (see "Connect-only SOCKS" below),
 //   - a request the proxy cannot hand to the recording proxy is refused,
 //   - the capture direct leg serves the recording proxy only.
 //
@@ -212,4 +214,99 @@ func (p *EgressProxy) connectStrict(w http.ResponseWriter, r *http.Request, pol 
 	defer up.Close()
 	n := relayBidirectional(clientConn, br, up)
 	pol.logDecision(host, port, addr.String(), proto, "allow", n)
+}
+
+// Connect-only SOCKS (probe mode)
+//
+// In strict mode a SOCKS5 CONNECT is completed as far as the TCP handshake to
+// the target, so a scanner learns open from closed, and then nothing is
+// relayed in either direction. The agent cannot send a single application
+// byte to the target, so it cannot log in, send a command or exploit a
+// service: only the firewall/reachability fact is exposed. ARTEX_RAW_ALLOW
+// host:port pairs still get a full relay; ADB endpoints keep their filtered
+// relay. The dial is a bare connect scan, so it is rate-limited.
+const (
+	// EnvSocksProbeRate caps connect-only SOCKS dials per second (0 or unset
+	// uses the default; negative disables the limit).
+	EnvSocksProbeRate = "ARTEX_SOCKS_PROBE_RATE"
+	// DefaultSocksProbeRate is the per-second cap when none is configured.
+	DefaultSocksProbeRate = 20.0
+
+	// EgressDecisionProbe records a connect-only SOCKS dial: the port was
+	// reached and reported, and no byte was relayed.
+	EgressDecisionProbe = "allow_probe"
+	// EgressDecisionRateLimited records a connect-only dial refused by the rate
+	// limiter before the target was touched.
+	EgressDecisionRateLimited = "rate_limited"
+)
+
+// SocksProbeRateFromEnv parses EnvSocksProbeRate. ok is false when the value is
+// not a number, so the caller can fail closed on a misconfiguration.
+func SocksProbeRateFromEnv(v string) (rate float64, ok bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return DefaultSocksProbeRate, true
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0, false
+	}
+	return f, true
+}
+
+// SetSocksProbeRate installs the connect-only dial limiter. A rate <= 0 leaves
+// it unlimited.
+func (p *EgressProxy) SetSocksProbeRate(perSec float64) {
+	p.socksProbeLimiter = newRateLimiter(perSec)
+}
+
+// isADBTarget reports whether host:port is a configured ADB endpoint, checked
+// before dialling so ADB is neither rate-limited nor reduced to a probe. ADB
+// endpoints are exact ip:port, so the SOCKS target is an IP literal.
+func (p *EgressProxy) isADBTarget(host string, port int) bool {
+	if p.Policy == nil || len(p.Policy.ADBEndpoints) == 0 {
+		return false
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	return p.Policy.IsADBEndpoint(addr.Unmap(), port)
+}
+
+// rateLimiter is a token bucket: `rate` tokens per second, burst `rate`.
+type rateLimiter struct {
+	mu     sync.Mutex
+	tokens float64
+	max    float64
+	rate   float64
+	last   time.Time
+}
+
+func newRateLimiter(perSec float64) *rateLimiter {
+	if perSec <= 0 {
+		return nil
+	}
+	return &rateLimiter{tokens: perSec, max: perSec, rate: perSec, last: time.Now()}
+}
+
+// allow reports whether one event may proceed now, spending a token if so. A
+// nil limiter allows everything.
+func (r *rateLimiter) allow() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	r.tokens += now.Sub(r.last).Seconds() * r.rate
+	if r.tokens > r.max {
+		r.tokens = r.max
+	}
+	r.last = now
+	if r.tokens >= 1 {
+		r.tokens--
+		return true
+	}
+	return false
 }

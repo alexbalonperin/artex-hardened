@@ -82,6 +82,11 @@ func main() {
 		log.Fatalf("[egress-proxy] %v", err)
 	}
 	proxy.Strict, proxy.RawAllow = strict, rawAllow
+	probeRate, ok := sandbox.SocksProbeRateFromEnv(os.Getenv(sandbox.EnvSocksProbeRate))
+	if !ok {
+		log.Fatalf("[egress-proxy] invalid %s: want a number (connects/sec)", sandbox.EnvSocksProbeRate)
+	}
+	proxy.SetSocksProbeRate(probeRate)
 	if strict && strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)) == "" {
 		// The action policy runs in the recording proxy: without the chain no
 		// request would be checked, so refuse to start rather than run open.

@@ -65,7 +65,7 @@ A grant on a GraphQL endpoint covers every mutation under its `path_prefix`. To 
 ## What the egress proxy enforces in strict mode
 
 - CONNECT tunnels must start with a TLS handshake or an HTTP/1.x request line. Anything else is closed before the target is dialled.
-- SOCKS5 refused.
+- SOCKS5 is connect-only: the proxy completes the TCP connect so a scanner learns open from closed, then relays nothing. The agent cannot send the target a byte. `ARTEX_RAW_ALLOW` host:port pairs keep a full relay; ADB endpoints keep theirs. Connect-only dials are rate-limited by `ARTEX_SOCKS_PROBE_RATE` (connects/sec, default 20).
 - `https://` absolute URLs on the plain proxy port refused (they would skip the recording proxy).
 - The capture direct leg (`:3129`) accepts only the recording proxy's address.
 - Exceptions: `ARTEX_RAW_ALLOW=host:port,...` pass as raw TCP. Scope-checked, not action-checked.
@@ -85,7 +85,8 @@ The policy reads HTTP. It cannot read inside SSH, a database protocol or an arbi
 | HTTP, HTTPS | per request, by method or GraphQL operation |
 | GraphQL over HTTP or graphql-ws | per operation, reads free |
 | Plain WebSocket (not GraphQL) | one `WEBSOCKET` grant per connection, covering everything on it |
-| SSH, databases, raw TCP | one `ARTEX_RAW_ALLOW` entry per `host:port`, then unrestricted on that port |
+| TCP port reachability (any port) | connect-only in strict mode: open/closed is reported, nothing is relayed |
+| SSH, databases, raw TCP (full session) | one `ARTEX_RAW_ALLOW` entry per `host:port`, then unrestricted on that port |
 | Anything else | refused |
 
 Probing and service discovery over raw TCP therefore need no per-request approval: add the engagement's `host:port` pairs to `ARTEX_RAW_ALLOW` once. The trade-off is that those ports are then scope-checked only. Keep the list to hosts you accept being written to, and prefer HTTP where the target offers both.

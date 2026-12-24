@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -198,40 +197,11 @@ func TestStrictClosesNonHTTPTunnels(t *testing.T) {
 	c.Close()
 }
 
-func TestStrictRefusesSOCKSAndUnchainedHTTP(t *testing.T) {
+func TestStrictRefusesUnchainedHTTP(t *testing.T) {
 	pol, _ := captureTestPolicy(t)
 	p := NewEgressProxy(pol)
 	p.Strict = true
 	p.Capture = &CaptureChain{Upstream: "127.0.0.1:1", DirectPort: 1, Token: testCaptureToken}
-
-	sln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = p.ServeSOCKS5(ctx, sln) }()
-	c, err := net.Dial("tcp", sln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	_, _ = c.Write([]byte{0x05, 0x01, 0x00})
-	greet := make([]byte, 2)
-	if _, err := io.ReadFull(c, greet); err != nil {
-		t.Fatal(err)
-	}
-	host := "allowed.example"
-	req := append([]byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}, host...)
-	req = append(req, 0x00, 0x16) // port 22
-	_, _ = c.Write(req)
-	reply := make([]byte, 2)
-	if _, err := io.ReadFull(c, reply); err != nil {
-		t.Fatal(err)
-	}
-	if reply[1] != 0x02 {
-		t.Fatalf("SOCKS5 reply %#x, want 0x02 (not allowed by ruleset)", reply[1])
-	}
 
 	// An absolute https:// URL on the plain proxy port would skip the recorder.
 	rr := httptest.NewRecorder()

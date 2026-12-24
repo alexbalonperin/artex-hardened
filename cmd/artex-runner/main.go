@@ -229,6 +229,7 @@ func buildBackend() (sandbox.Backend, error) {
 			ADBSerial:         adbSerial,
 			ActionPolicy:      actionPolicy,
 			RawAllow:          rawAllow,
+			SocksProbeRate:    strings.TrimSpace(os.Getenv(sandbox.EnvSocksProbeRate)),
 		}), nil
 	case sandbox.BackendKubernetes:
 		if sandbox.StrictFromEnv(os.Getenv(sandbox.EnvActionPolicy)) {

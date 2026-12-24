@@ -36,10 +36,12 @@ type EgressProxy struct {
 	RawAllow map[string]struct{}
 	// AllowPeer, when set, admits only the client addresses it accepts. The
 	// capture direct leg uses it to serve the recording proxy and nobody else.
-	AllowPeer  func(netip.Addr) bool
-	httpServer *http.Server
-	httpLn     net.Listener
-	socksLn    net.Listener
+	AllowPeer func(netip.Addr) bool
+	// socksProbeLimiter caps connect-only SOCKS dials (strict.go). Nil is no limit.
+	socksProbeLimiter *rateLimiter
+	httpServer        *http.Server
+	httpLn            net.Listener
+	socksLn           net.Listener
 }
 
 // CaptureChain chains an egress proxy to the traffic recording proxy. The
@@ -437,11 +439,14 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		return
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
-	if p.Strict && !p.rawAllowed(host, port) {
-		// SOCKS5 is never chained to the recording proxy: in strict mode
-		// only the operator's raw TCP exceptions may use it.
-		p.Policy.logDecision(host, port, "", p.proto("socks5"), EgressDecisionStrict, 0)
-		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	// In strict mode a SOCKS5 CONNECT that is not an explicit raw-TCP exception
+	// and not an ADB endpoint is connect-only: the dial below proves the port
+	// open or closed, and nothing is relayed (see strict.go). The bare connect
+	// is rate-limited before the target is touched.
+	probeOnly := p.Strict && !p.rawAllowed(host, port) && !p.isADBTarget(host, port)
+	if probeOnly && !p.socksProbeLimiter.allow() {
+		p.Policy.logDecision(host, port, "", p.proto("socks5-probe"), EgressDecisionRateLimited, 0)
+		_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 
@@ -473,6 +478,15 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 			decision = "deny_adb"
 		}
 		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
+
+	if probeOnly {
+		// The port was reached (DialPinned connected). Report success and relay
+		// nothing: the agent cannot send a byte to the target. up is closed by
+		// the deferred close above, c by the caller's defer.
+		_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		pol.logDecision(host, port, addr.String(), p.proto("socks5-probe"), EgressDecisionProbe, 0)
 		return
 	}
 

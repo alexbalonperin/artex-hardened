@@ -108,7 +108,8 @@ stream, so there is no read/write split to enforce for those:
 | HTTP, HTTPS | per request, by method or GraphQL operation |
 | GraphQL over HTTP or graphql-ws | per operation, reads free |
 | Plain WebSocket (not GraphQL) | one `WEBSOCKET` grant per connection, covering everything on it |
-| SSH, databases, raw TCP | one `ARTEX_RAW_ALLOW` entry per `host:port`, then unrestricted there |
+| TCP port reachability | connect-only in strict mode: open/closed reported, nothing relayed |
+| SSH, databases, raw TCP (full session) | one `ARTEX_RAW_ALLOW` entry per `host:port`, then unrestricted there |
 | Anything else | refused |
 
 Probing and service discovery over raw TCP therefore need no per-request approval: put the
